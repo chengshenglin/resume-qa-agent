@@ -37,6 +37,8 @@ def test_critic_router_revision_guard():
     assert critic_router({"is_approved": True, "revision_count": 0}) == "evaluator"
     assert critic_router({"is_approved": False, "revision_count": 3}) == "evaluator"
     assert critic_router({"is_approved": False, "revision_count": 1}) == "reflection"
+    # Guard against type drift from LLM output: string "false" should not be treated as True
+    assert critic_router({"is_approved": "false", "revision_count": 1}) == "reflection"
 
 
 def test_workflow_short_memory_can_be_loaded_next_round():

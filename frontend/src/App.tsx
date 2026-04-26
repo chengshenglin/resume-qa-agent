@@ -31,7 +31,9 @@ type Evaluation = {
 function App() {
   const [resumeText, setResumeText] = useState('')
   const [skills, setSkills] = useState('')
-  const [question, setQuestion] = useState('请出题')
+  const [candidateAnswer, setCandidateAnswer] = useState('')
+  const [currentInterviewQuestion, setCurrentInterviewQuestion] = useState('')
+  const [hasStartedInterview, setHasStartedInterview] = useState(false)
   const [phase, setPhase] = useState('PROJECT')
   const [phaseProgress, setPhaseProgress] = useState<Record<string, {asked: number, quota: number}>>({})
   const [isFinished, setIsFinished] = useState(false)
@@ -44,6 +46,7 @@ function App() {
   const [error, setError] = useState('')
   const [uploading, setUploading] = useState(false)
   const [fileName, setFileName] = useState('')
+  const [parseSuccess, setParseSuccess] = useState(false)
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -51,6 +54,7 @@ function App() {
     setFileName(file.name)
     setUploading(true)
     setError('')
+    setParseSuccess(false)
     
     const formData = new FormData()
     formData.append('file', file)
@@ -62,13 +66,23 @@ function App() {
       })
       
       if (!resp.ok) {
-        throw new Error(`Upload failed: ${resp.status}`)
+        const text = await resp.text()
+        throw new Error(`Upload failed: ${resp.status} ${text}`)
       }
       
       const res = await resp.json()
       if (res.status === 'ok' && res.data) {
         setResumeText(res.data.raw_text || '无法提取文本内容')
         setSkills((res.data.skills || []).join(', '))
+        setCandidateAnswer('')
+        setCurrentInterviewQuestion('')
+        setHasStartedInterview(false)
+        if (res.data.parse_ok === false) {
+          setParseSuccess(false)
+          setError(res.data.error || '简历解析失败')
+        } else {
+          setParseSuccess(true)
+        }
       } else {
         throw new Error('解析失败')
       }
@@ -76,6 +90,7 @@ function App() {
       setError(e instanceof Error ? e.message : '文件解析错误')
       setResumeText(`[解析失败] 请检查文件格式是否正确。`)
       setSkills('')
+      setParseSuccess(false)
     } finally {
       setUploading(false)
     }
@@ -155,7 +170,7 @@ function App() {
     return 'bg-blue-100 text-blue-700'
   }
 
-  const handleRun = async () => {
+  const handleRun = async (mode: 'ask' | 'answer') => {
     setLoading(true)
     setError('')
     setFinalResult(null)
@@ -165,6 +180,17 @@ function App() {
     const currentStartTime = sessionStartTime === 0 ? Date.now() : sessionStartTime
     if (sessionStartTime === 0) {
       setSessionStartTime(currentStartTime)
+    }
+
+    const outgoingMessage =
+      mode === 'ask'
+        ? '请基于我的简历开始第一道技术面试题。'
+        : candidateAnswer.trim()
+    
+    if (mode === 'answer' && !outgoingMessage) {
+      setLoading(false)
+      setError('请先输入你的回答，再提交。')
+      return
     }
 
     try {
@@ -178,7 +204,7 @@ function App() {
             raw_text: resumeText,
             skills: skillsList,
           },
-          messages: [question],
+          messages: [outgoingMessage],
           phase_progress: phaseProgress,
           is_finished: isFinished,
           session_start_time: currentStartTime,
@@ -236,6 +262,10 @@ function App() {
             if (payload.result.current_phase) setPhase(payload.result.current_phase as string)
             if (payload.result.phase_progress) setPhaseProgress(payload.result.phase_progress as any)
             if (payload.result.is_finished) setIsFinished(payload.result.is_finished as boolean)
+            if (typeof payload.result.current_question === 'string') {
+              setCurrentInterviewQuestion(payload.result.current_question)
+              setHasStartedInterview(true)
+            }
             
           } else if (eventName === 'error') {
             appendLog({
@@ -253,6 +283,9 @@ function App() {
             })
           }
         }
+      }
+      if (mode === 'answer') {
+        setCandidateAnswer('')
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : '未知错误')
@@ -294,7 +327,7 @@ function App() {
                 <div className="animate-spin rounded-full h-10 w-10 border-4 border-blue-500 border-t-transparent mb-3"></div>
                 <span className="text-gray-600 font-medium">正在解析简历文档 ({fileName})...</span>
               </div>
-            ) : (
+            ) : parseSuccess ? (
               <div className="border border-green-200 bg-green-50 rounded-lg p-6">
                 <div className="flex items-center text-green-700 mb-4 font-semibold">
                   <svg className="w-6 h-6 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7"></path></svg>
@@ -332,6 +365,28 @@ function App() {
                   </label>
                 </div>
               </div>
+            ) : (
+              <div className="border border-red-200 bg-red-50 rounded-lg p-6">
+                <div className="flex items-center text-red-700 mb-3 font-semibold">
+                  简历解析失败 ({fileName})
+                </div>
+                <p className="text-sm text-red-700 bg-white p-3 rounded border border-red-200 min-h-[80px]">
+                  {resumeText || '[解析失败] 请检查文件格式是否正确。'}
+                </p>
+                {error && <p className="text-xs text-red-600 mt-2">错误详情：{error}</p>}
+                <div className="mt-4 flex justify-end">
+                  <label htmlFor="resume-reupload" className="text-sm text-blue-600 hover:text-blue-800 cursor-pointer underline">
+                    重新上传
+                    <input
+                      type="file"
+                      id="resume-reupload"
+                      className="hidden"
+                      accept=".pdf,.doc,.docx,image/*"
+                      onChange={handleFileUpload}
+                    />
+                  </label>
+                </div>
+              </div>
             )}
           </div>
         </section>
@@ -358,32 +413,54 @@ function App() {
               <h3 className="font-bold text-lg mb-2">面试已结束</h3>
               <p>您的面试已完成或已超时，系统已生成最终评估报告。</p>
             </div>
+          ) : !hasStartedInterview ? (
+            <div className="mb-4">
+              <div className="border rounded p-4 bg-blue-50 mb-3 text-sm text-blue-800">
+                已上传简历后，请先获取第一道题目，再开始回答。
+              </div>
+              <button
+                type="button"
+                className="bg-blue-600 text-white rounded px-3 py-2 disabled:bg-gray-400"
+                onClick={() => handleRun('ask')}
+                disabled={loading || !resumeText || !parseSuccess}
+              >
+                {loading ? '生成题目中...' : '开始面试并获取第一题'}
+              </button>
+            </div>
           ) : (
-            <div className="grid grid-cols-3 gap-2 mb-2">
-              <select className="border rounded p-2 bg-gray-100 text-gray-600 cursor-not-allowed" value={phase} disabled>
-                <option value="PROJECT">PROJECT</option>
-                <option value="ADVANTAGE">ADVANTAGE</option>
-                <option value="CODING">CODING</option>
-              </select>
-              <input
-                className="col-span-2 border rounded p-2"
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                placeholder="输入您的回答..."
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !loading && !isFinished) {
-                    handleRun()
-                  }
-                }}
-              />
+            <div>
+              <div className="mb-3 border rounded p-3 bg-amber-50">
+                <div className="text-xs text-amber-700 mb-1 font-semibold">当前题目</div>
+                <div className="text-sm text-gray-800 whitespace-pre-wrap">
+                  {currentInterviewQuestion || '题目生成中，请稍候...'}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2 mb-2">
+                <select className="border rounded p-2 bg-gray-100 text-gray-600 cursor-not-allowed" value={phase} disabled>
+                  <option value="PROJECT">PROJECT</option>
+                  <option value="ADVANTAGE">ADVANTAGE</option>
+                  <option value="CODING">CODING</option>
+                </select>
+                <input
+                  className="col-span-2 border rounded p-2"
+                  value={candidateAnswer}
+                  onChange={(e) => setCandidateAnswer(e.target.value)}
+                  placeholder="输入你的回答..."
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !loading && !isFinished) {
+                      handleRun('answer')
+                    }
+                  }}
+                />
+              </div>
             </div>
           )}
 
-          {!isFinished && (
+          {!isFinished && hasStartedInterview && (
             <button
               type="button"
               className="bg-blue-600 text-white rounded px-3 py-2 disabled:bg-gray-400"
-              onClick={handleRun}
+              onClick={() => handleRun('answer')}
               disabled={loading}
             >
               {loading ? '思考中...' : '提交回答'}

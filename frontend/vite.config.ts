@@ -9,6 +9,10 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:8000',
         changeOrigin: true,
+        // Resume parsing may take >5s when LLM extraction is slow.
+        // Increase proxy timeouts to avoid frontend-side 500.
+        timeout: 120000,
+        proxyTimeout: 120000,
         rewrite: (path) => path.replace(/^\/api/, '')
       }
     }

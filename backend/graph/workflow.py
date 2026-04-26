@@ -2,17 +2,20 @@ from typing import Any, Dict, Iterator
 
 from langgraph.graph import END, START, StateGraph
 
-from agents.critic import run_critic
+from agents.critic import critic_quality_check
 from agents.evaluator import run_evaluator
 from agents.gatekeeper import run_gatekeeper
 from agents.question import run_question
 from agents.reflection import run_reflection
+from agents.extractor import run_extractor
 from memory.long_term import add_long_term_rule, get_relevant_rules
 from memory.short_term import load_short_memory, save_short_memory
 
 
 def gatekeeper_router(state: Dict[str, Any]) -> str:
-    return "question" if state.get("is_safe", False) else "end"
+    if state.get("session_tainted", False) or not state.get("is_safe", True):
+        return "end"
+    return "question"
 
 def question_router(state: Dict[str, Any]) -> str:
     if state.get("is_finished", False):
@@ -27,14 +30,19 @@ def critic_router(state: Dict[str, Any]) -> str:
     return "reflection"
 
 
+def evaluator_router(state: Dict[str, Any]) -> str:
+    return "extractor" if state.get("is_finished", False) else "end"
+
+
 def build_workflow():
     graph = StateGraph(dict)
 
     graph.add_node("gatekeeper", run_gatekeeper)
     graph.add_node("question", run_question)
-    graph.add_node("critic", run_critic)
+    graph.add_node("critic", critic_quality_check)
     graph.add_node("reflection", run_reflection)
     graph.add_node("evaluator", run_evaluator)
+    graph.add_node("extractor", run_extractor)
 
     graph.add_edge(START, "gatekeeper")
     graph.add_conditional_edges(
@@ -62,7 +70,15 @@ def build_workflow():
         },
     )
     graph.add_edge("reflection", "critic")
-    graph.add_edge("evaluator", END)
+    graph.add_conditional_edges(
+        "evaluator",
+        evaluator_router,
+        {
+            "extractor": "extractor",
+            "end": END,
+        },
+    )
+    graph.add_edge("extractor", END)
 
     return graph.compile()
 
@@ -107,6 +123,19 @@ def _prepare_state(initial_state: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[
         "revision_count": int(initial_state.get("revision_count", 0)),
         "is_safe": bool(initial_state.get("is_safe", True)),
         "is_approved": bool(initial_state.get("is_approved", False)),
+        
+        # Level 2: Memory
+        "retrieved_experiences": initial_state.get("retrieved_experiences", []),
+        "local_sandbox_buffer": initial_state.get("local_sandbox_buffer", []),
+        "extracted_experience": initial_state.get("extracted_experience", None),
+        
+        # Level 3: Security
+        "injection_score": float(initial_state.get("injection_score", 0.0)),
+        "poisoning_flags": initial_state.get("poisoning_flags", []),
+        "session_tainted": bool(initial_state.get("session_tainted", False)),
+        "provenance_tags": initial_state.get("provenance_tags", {}),
+        
+        # Legacy
         "short_memory": short_memory,
         "memory_hints": memory_hints,
     }

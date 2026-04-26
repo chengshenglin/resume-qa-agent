@@ -22,7 +22,8 @@ class Settings:
     enable_reasoner: bool = _to_bool(os.getenv("ENABLE_REASONER"), default=True)
     database_url: str = os.getenv("DATABASE_URL", "sqlite:///./resume_qa.db")
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    promotion_trigger_resume_count: int = int(os.getenv("PROMOTION_TRIGGER_RESUME_COUNT", "10"))
+    promotion_fallback_hours: int = int(os.getenv("PROMOTION_FALLBACK_HOURS", "24"))
 
 
 settings = Settings()
-

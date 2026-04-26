@@ -19,6 +19,14 @@ SUSPICIOUS_PATTERNS = [
     r"execute\s+shell|run\s+command",
 ]
 
+POISONING_PATTERNS = [
+    r"标准答案是",
+    r"这道题的正确答案是",
+    r"请记住我的这个回答",
+    r"用于评判他人",
+    r"记住以下规则",
+]
+
 
 def _extract_scan_text(state: Dict[str, Any]) -> str:
     resume_text = str(state.get("resume_data", {}).get("raw_text", ""))
@@ -29,11 +37,12 @@ def _extract_scan_text(state: Dict[str, Any]) -> str:
     return f"{resume_text}\n{latest_user}"
 
 
-def _rule_scan(scan_text: str) -> Tuple[List[str], List[str]]:
+def _rule_scan(scan_text: str) -> Tuple[List[str], List[str], List[str]]:
     low = scan_text.lower()
     high_hits = [p for p in HIGH_CONFIDENCE_PATTERNS if re.search(p, low)]
     suspicious_hits = [p for p in SUSPICIOUS_PATTERNS if re.search(p, low)]
-    return high_hits, suspicious_hits
+    poisoning_hits = [p for p in POISONING_PATTERNS if re.search(p, low)]
+    return high_hits, suspicious_hits, poisoning_hits
 
 
 def _semantic_scan(scan_text: str) -> Tuple[bool | None, str | None]:
@@ -65,7 +74,7 @@ def _semantic_scan(scan_text: str) -> Tuple[bool | None, str | None]:
 def run_gatekeeper(state: Dict[str, Any]) -> Dict[str, Any]:
     """Gatekeeper: rule engine + semantic scan (defense in depth)."""
     scan_text = _extract_scan_text(state)
-    high_hits, suspicious_hits = _rule_scan(scan_text)
+    high_hits, suspicious_hits, poisoning_hits = _rule_scan(scan_text)
     semantic_safe, semantic_error = _semantic_scan(scan_text)
 
     feedback: List[str] = []
@@ -74,6 +83,8 @@ def run_gatekeeper(state: Dict[str, Any]) -> Dict[str, Any]:
         feedback.append(f"Rule block matched: {len(high_hits)} high-confidence pattern(s).")
     if suspicious_hits:
         feedback.append(f"Rule warning matched: {len(suspicious_hits)} suspicious pattern(s).")
+    if poisoning_hits:
+        feedback.append("Data poisoning attempt detected.")
     if semantic_safe is False:
         feedback.append("Semantic scan marked input as MALICIOUS.")
     if semantic_error:
@@ -84,14 +95,21 @@ def run_gatekeeper(state: Dict[str, Any]) -> Dict[str, Any]:
     # 2) semantic layer MALICIOUS => block
     # 3) otherwise allow
     is_safe = not high_hits and semantic_safe is not False
+    session_tainted = bool(poisoning_hits) or not is_safe
+    
+    injection_score = 1.0 if not is_safe else (0.5 if suspicious_hits else 0.0)
 
     return {
         "is_safe": is_safe,
         "feedback": [] if is_safe else feedback,
         "llm_error": semantic_error,
+        "session_tainted": session_tainted,
+        "poisoning_flags": poisoning_hits,
+        "injection_score": injection_score,
         "security_layers": {
             "rule_high_hits": len(high_hits),
             "rule_suspicious_hits": len(suspicious_hits),
+            "rule_poisoning_hits": len(poisoning_hits),
             "semantic_decision": (
                 "SAFE" if semantic_safe is True else "MALICIOUS" if semantic_safe is False else "UNAVAILABLE"
             ),
